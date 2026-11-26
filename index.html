@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Matera inteligente</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+  :root { --fondo:#161826; --sup:#232532; --acento:#9184d9; --claro:#f5f4ff; --suave:#a9adc1; --borde:#353b80; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--fondo); color:var(--claro); font-family:Inter,system-ui,sans-serif; }
+  main { max-width:520px; margin:0 auto; padding:24px 16px; }
+  h1 { font-size:1.4rem; margin:0 0 16px; }
+  h2 { font-size:.9rem; color:var(--suave); margin:0 0 12px; font-weight:600; }
+  .tarjeta { background:var(--sup); border-radius:14px; padding:18px; margin-bottom:14px; }
+  label { display:block; font-size:.85rem; color:var(--suave); margin-bottom:12px; }
+  input { width:100%; margin-top:5px; padding:11px; border-radius:8px; border:1px solid var(--borde); background:var(--fondo); color:var(--claro); font:inherit; }
+  button { padding:12px; border-radius:8px; border:1px solid var(--acento); background:transparent; color:var(--claro); font:600 .95rem Inter,system-ui,sans-serif; cursor:pointer; }
+  button.activo, button.principal { background:var(--acento); color:var(--fondo); }
+  button:disabled { opacity:.4; cursor:not-allowed; }
+  :focus-visible { outline:2px solid var(--claro); outline-offset:2px; }
+  .fila { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .ancho { width:100%; }
+  #error { color:#ffb4b4; min-height:1.2em; font-size:.9rem; margin:10px 0 0; }
+  #humedad { font-size:3.6rem; font-weight:700; line-height:1; }
+  .barra { position:relative; height:14px; background:var(--fondo); border-radius:7px; margin:14px 0 6px; overflow:hidden; }
+  #relleno { height:100%; width:0; background:var(--acento); }
+  .marca { position:absolute; top:0; bottom:0; width:2px; background:var(--claro); opacity:.7; }
+  .nota { font-size:.8rem; color:var(--suave); }
+  .estado { display:flex; justify-content:space-between; padding:6px 0; }
+  svg { width:100%; height:110px; display:block; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Matera inteligente</h1>
+
+  <form id="login" class="tarjeta">
+    <label>Dirección del servidor
+      <input id="servidor" required placeholder="xxxxxxxx.ala.us-east-1.emqxsl.com" autocomplete="url"></label>
+    <label>Usuario
+      <input id="usuario" required autocomplete="username"></label>
+    <label>Contraseña
+      <input id="clave" type="password" required autocomplete="current-password"></label>
+    <label>Prefijo de los tópicos
+      <input id="prefijo" required value="matera_unsur_grupo1/"></label>
+    <button class="principal ancho" id="entrar">Iniciar sesión</button>
+    <p id="error" role="alert"></p>
+  </form>
+
+  <div id="panel" hidden>
+    <section class="tarjeta" aria-live="polite">
+      <div class="estado"><span>Servidor</span><strong id="srv">—</strong></div>
+      <div class="estado"><span>Matera (ESP32)</span><strong id="esp">Sin datos</strong></div>
+    </section>
+
+    <section class="tarjeta">
+      <h2>Humedad del suelo</h2>
+      <div id="humedad">--</div>
+      <div class="barra"><div id="relleno"></div><div class="marca" style="left:20%"></div><div class="marca" style="left:90%"></div></div>
+      <div class="nota">Mínimo 20 % · Máximo 90 %</div>
+    </section>
+
+    <section class="tarjeta">
+      <h2>Modo de operación</h2>
+      <div class="fila">
+        <button id="bAuto" data-cmd="AUTO">Automático</button>
+        <button id="bManual" data-cmd="MANUAL">Manual</button>
+      </div>
+    </section>
+
+    <section class="tarjeta">
+      <h2>Bomba</h2>
+      <div class="estado"><span>Estado</span><strong id="bomba">—</strong></div>
+      <div class="fila">
+        <button id="bOn" data-cmd="ON">Encender bomba</button>
+        <button id="bOff" data-cmd="OFF">Apagar bomba</button>
+      </div>
+      <p class="nota">En automático, "Apagar bomba" detiene el riego y pasa a manual.</p>
+      <p id="aviso" class="nota" aria-live="polite"></p>
+    </section>
+
+    <section class="tarjeta">
+      <h2>Historial de esta sesión</h2>
+      <svg viewBox="0 0 300 100" preserveAspectRatio="none" role="img" aria-label="Gráfica de humedad">
+        <line x1="0" x2="300" y1="80" y2="80" stroke="#4c5397" stroke-dasharray="4"/>
+        <line x1="0" x2="300" y1="10" y2="10" stroke="#4c5397" stroke-dasharray="4"/>
+        <polyline id="linea" fill="none" stroke="#9184d9" stroke-width="2" vector-effect="non-scaling-stroke"/>
+      </svg>
+      <div class="nota">Últimas 60 lecturas (unos 5 minutos)</div>
+    </section>
+
+    <button id="salir" class="ancho">Cerrar sesión</button>
+  </div>
+</main>
+
+<script src="mqtt.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+let cliente = null, base = "", datos = {}, historial = [], ultimaLectura = 0;
+
+// Solo se recuerdan servidor, usuario y prefijo. La contraseña nunca se guarda.
+try {
+  for (const k of ["servidor", "usuario", "prefijo"]) {
+    const v = localStorage.getItem("matera_" + k);
+    if (v) $(k).value = v;
+  }
+} catch (e) {}
+
+// "host" -> wss://host:8084/mqtt  (también se puede escribir la URL completa)
+function urlBroker(texto) {
+  const t = texto.trim().replace(/\/+$/, "");
+  if (/^wss?:\/\//.test(t)) return t;
+  return "wss://" + t.replace(/^mqtts?:\/\//, "").replace(/:\d+$/, "") + ":8084/mqtt";
+}
+
+$("login").addEventListener("submit", ev => {
+  ev.preventDefault();
+  $("error").textContent = "";
+  $("entrar").disabled = true;
+  $("entrar").textContent = "Conectando…";
+  base = $("prefijo").value.trim().replace(/\/?$/, "/");
+  let entro = false;
+
+  const c = mqtt.connect(urlBroker($("servidor").value), {
+    username: $("usuario").value.trim(),
+    password: $("clave").value,
+    clientId: "web-" + Math.random().toString(16).slice(2, 10),
+    connectTimeout: 10000,
+    reconnectPeriod: 3000
+  });
+  cliente = c;
+
+  c.on("connect", () => {
+    if (!entro) {
+      entro = true;
+      try {
+        for (const k of ["servidor", "usuario", "prefijo"]) localStorage.setItem("matera_" + k, $(k).value);
+      } catch (e) {}
+      $("clave").value = "";
+      $("login").hidden = true;
+      $("panel").hidden = false;
+    }
+    c.subscribe(["humedad", "bomba", "modo", "aviso", "conexion"].map(t => base + t));
+    $("srv").textContent = "Conectado";
+    pintar();
+  });
+
+  c.on("message", (topico, carga) => {
+    const t = topico.slice(base.length), v = carga.toString();
+    datos[t] = v;
+    if (t === "humedad" && !isNaN(parseFloat(v))) {
+      ultimaLectura = Date.now();
+      historial.push(parseFloat(v));
+      if (historial.length > 60) historial.shift();
+    }
+    pintar();
+  });
+
+  c.on("error", err => {
+    if (entro) return;
+    const credenciales = [4, 5, 134, 135].includes(err.code);
+    fallo(credenciales ? "Usuario o contraseña incorrectos." : "No se pudo conectar: " + err.message);
+  });
+  c.on("close", () => {
+    if (cliente !== c) return;
+    if (!entro) fallo("No se pudo conectar. Revise la dirección del servidor y su internet.");
+    else { $("srv").textContent = "Reconectando…"; datos = {}; ultimaLectura = 0; pintar(); }
+  });
+});
+
+function fallo(mensaje) {
+  if (!cliente) return;
+  const c = cliente; cliente = null; c.end(true);
+  $("error").textContent = mensaje;
+  $("entrar").disabled = false;
+  $("entrar").textContent = "Iniciar sesión";
+}
+
+function pintar() {
+  // Se considera en línea si lo dice el broker y llegó una lectura en los últimos 15 s
+  const enLinea = !!cliente && cliente.connected && datos.conexion === "online" && Date.now() - ultimaLectura < 15000;
+  $("esp").textContent = enLinea ? "En línea" : datos.conexion === "offline" ? "Desconectada" : "Sin datos";
+  const h = enLinea ? parseFloat(datos.humedad) : NaN;
+  $("humedad").textContent = isNaN(h) ? "--" : h.toFixed(1) + " %";
+  $("relleno").style.width = (isNaN(h) ? 0 : h) + "%";
+  $("bomba").textContent = !enLinea ? "—" : datos.bomba === "ON" ? "Encendida" : "Apagada";
+  $("aviso").textContent = enLinea && datos.aviso ? "Último aviso: " + datos.aviso : "";
+  $("bAuto").classList.toggle("activo", enLinea && datos.modo === "AUTO");
+  $("bManual").classList.toggle("activo", enLinea && datos.modo === "MANUAL");
+  $("bAuto").disabled = $("bManual").disabled = $("bOff").disabled = !enLinea;
+  $("bOn").disabled = !enLinea || datos.modo !== "MANUAL" || h >= 90;
+  $("linea").setAttribute("points",
+    historial.map((v, i) => (i * 300 / 59).toFixed(1) + "," + (100 - v)).join(" "));
+}
+setInterval(() => { if (!$("panel").hidden) pintar(); }, 2000);
+
+// Los comandos NO se envían retenidos, para que no se repitan al reiniciar la matera
+document.querySelectorAll("[data-cmd]").forEach(b => b.addEventListener("click", () => {
+  if (cliente && cliente.connected) cliente.publish(base + "cmd", b.dataset.cmd, { qos: 0, retain: false });
+}));
+
+$("salir").addEventListener("click", () => {
+  if (cliente) { const c = cliente; cliente = null; c.end(true); }
+  location.reload();
+});
+</script>
+</body>
+</html>
